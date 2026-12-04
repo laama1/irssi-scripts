@@ -155,6 +155,7 @@ sub replace_with_emoji {
 	$string =~ s/light rain/☔ /u;
 	$string =~ s/light intensity rain/🌂 /u;
 	$string =~ s/light intensity drizzle/💧 /u;
+	$string =~ s/drizzle/☔ /u;
 	$string =~ s/heavy intensity shower rain/🌊 🌧️ /u;
 	$string =~ s/scattered clouds/☁ /u;
 	$string =~ s/shower rain/🌧️ /su;
@@ -556,6 +557,10 @@ sub changeCity {
 		$city = '🍺 Hatanpää';
 	} elsif ($city eq 'Fathiye' || $city eq 'Fathie' || $city eq 'Fethiye') {
 		$city = '🐾 Fethiye';
+	} elsif ($city eq 'Mikkeli') {
+		$city = '🍄 Mikkeli';
+	} elsif ($city eq 'Tampere') {
+		$city = '🐿️ Tampere';
 	}
 	return $city;
 }

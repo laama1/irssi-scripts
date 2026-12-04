@@ -77,12 +77,13 @@ sub ip_info {
 # when you join a channel
 sub event_chan_joined {
     my ($channel, @rest) = @_;
-    prind("CHAN JOIN event $channel->{name} on server: " . $channel->{server}->{chatnet});
+    prind("I JOINED CHAN event $channel->{name} on server: " . $channel->{server}->{chatnet});
     prind("--------------");
     return 0;
 
 }
 
+# check with the bash script for DroneBL information
 sub dronebl_check {
     my ($ip, @rest) = @_;
     chomp(my $data = `${scriptfile} ${ip}`);
@@ -128,18 +129,18 @@ sub event_msg_joined {
         $memory->{$network}->{$nick}->{'real_ip'} = $is_ip_addr;
         $real_ip = $is_ip_addr;
         prind("IP Address found from host: " . $real_ip);
-        dronebl_check($is_ip_addr);
+        #dronebl_check($is_ip_addr);
     } elsif (is_ipaddress($real_ip) > 0) {
         $memory->{$network}->{$nick}->{'real_ip'} = $real_ip;
         prind("Cloak is real IP: " . $real_ip);
-        dronebl_check($real_ip);
+        #dronebl_check($real_ip);
     } else {
         # resolve dns here if needed
         #Irssi::active_win()->print(__LINE__ . ": resolve host: " . $host) if $DEBUG;
         $real_ip = do_resolve($host);
         if ($real_ip ne 0) {
             $memory->{$network}->{$nick}->{'real_ip'} = $real_ip;
-            dronebl_check($real_ip);
+            #dronebl_check($real_ip);
         }
     }
     #save_stuff($nick, $ident, $host, $real_ip) if length($real_ip) > 2;

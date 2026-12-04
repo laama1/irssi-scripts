@@ -5,12 +5,13 @@ use Irssi;
 use POSIX;
 use Time::Piece;
 use Data::Dumper;
+use DBI;
 use lib Irssi::get_irssi_dir() . '/scripts/irssi-scripts';	# LAama1 2024-07-26
 use KaaosRadioClass;
 
 use vars qw($VERSION %IRSSI);
 
-$VERSION = '0.3';
+$VERSION = '2.04';
 %IRSSI = (
 	authors     => 'LAama1',
 	contact     => 'LAama1@ircnet',
@@ -18,15 +19,48 @@ $VERSION = '0.3';
 	description => 'provides an interface to irssi via unix sockets',
 	license     => 'GPLv2',
 	url         => 'https://kaaos.radio',
-	changed     => '2026-09-19',
+	changed     => '2026-10-25',
 );
-
+my $help = "Käytä: !muistuta <aika> <viesti>, missä aika on esim. 10s, 5min, 2h, 3pv, 1kk. Esim: !muistuta 10min Käy hakemassa maito. !muistutukset, listaa kaikki muistutukset. !muistuta poista 1 (anna numero mikä sinun muistutuksistasi poistetaan)";
 my $socket_file = "/tmp/irssi_muistuta.sock";
 my $add_cron_script = "add_cron.sh";
 my $DEBUG = 1;
-my $timers = ();
+my $timers = {};
 my $window_name = 'muistuta';
 my $counter = 0;
+my $database_file = Irssi::get_irssi_dir() . '/scripts/muistuta.sqlite';
+
+unless (-e $database_file) {
+	unless(open BINFILE, $database_file) {
+		prindw("Unable to create database file: $database_file");
+		die;
+	}
+	close BINFILE;
+	CREATE_DB();
+	prind("Database file created.");
+} else {
+	prind("Database file found!");
+}
+
+sub CREATE_DB {
+	my $sql = q{
+		CREATE TABLE IF NOT EXISTS timers (
+			nick TEXT NOT NULL,
+			timer_id TEXT NOT NULL,
+			server TEXT NOT NULL,
+			target TEXT NOT NULL,
+			note TEXT NOT NULL,
+			value TEXT NOT NULL,
+			unit TEXT NOT NULL,
+			added INTEGER NOT NULL,
+			kind TEXT NOT NULL CHECK (kind IN ('irssi', 'at', 'cron')),
+			PRIMARY KEY (nick, timer_id)
+		)
+	};
+	KaaosRadioClass::writeToDB($database_file, $sql);
+	return;
+}
+
 # delete old socket file if exists
 unlink $socket_file;
 # create the socket
@@ -38,6 +72,85 @@ my $my_socket = IO::Socket::UNIX->new(Local  => $socket_file,
 chmod 0700, $socket_file;
 # set this socket as nonblocking so we can check stuff without interrupting irssi.
 nonblock($my_socket);
+
+sub save_timer {
+	my ($nick, $index) = @_;
+	my $timer = $timers->{$nick}->{$index};
+
+	KaaosRadioClass::insertSQL($database_file, q{
+		INSERT OR REPLACE INTO timers
+		(nick, timer_id, server, target, note, value, unit, added, kind)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	}, $nick, $index, @{$timer}{qw(server target note value unit added kind)});
+}
+
+sub timer_deadline {
+	my ($timer) = @_;
+	my %seconds = (seconds => 1, minutes => 60, hours => 3600, days => 86400);
+	die "Unsupported timer unit: $timer->{unit}" unless exists $seconds{$timer->{unit}};
+	return $timer->{added} + $timer->{value} * $seconds{$timer->{unit}};
+}
+
+sub schedule_timer {
+	my ($nick, $index) = @_;
+	my $timer = $timers->{$nick}->{$index};
+	my $delay = (timer_deadline($timer) - time) * 1000;
+	$delay = 1 if $delay < 1;
+	$timer->{tag} = Irssi::timeout_add_once($delay, \&timer_func,
+		join(', ', $timer->{server}, $timer->{target}, $nick, $index, $timer->{note}));
+}
+
+sub create_timer {
+	my ($server, $target, $nick, $value, $unit, $note) = @_;
+	my $index = $counter++;
+	$timers->{$nick}->{$index} = {
+		server => $server->{tag},
+		target => $target,
+		nick => $nick,
+		note => $note,
+		value => $value,
+		unit => $unit,
+		added => time,
+		kind => 'irssi',
+	};
+	save_timer($nick, $index);
+	schedule_timer($nick, $index);
+}
+
+sub load_reminders {
+	my $dbh = KaaosRadioClass::connectSqlite($database_file);
+	my $rows = $dbh->selectall_arrayref('SELECT * FROM timers', { Slice => {} });
+	foreach my $timer (@{$rows}) {
+		my $nick = $timer->{nick};
+		my $index = delete $timer->{timer_id};
+		if ($index =~ /(\d+)$/ && $1 >= $counter) {
+			$counter = $1 + 1;
+		}
+		if ($timer->{kind} ne 'cron' && timer_deadline($timer) <= time) {
+			KaaosRadioClass::insertSQL($database_file, q{
+				DELETE FROM timers WHERE nick = ? AND timer_id = ?
+			}, $nick, $index);
+			printa("Discarded expired reminder: $nick, $index");
+			next;
+		}
+		$timers->{$nick}->{$index} = $timer;
+		if ($timer->{kind} eq 'irssi') {
+			schedule_timer($nick, $index);
+		} else {
+			# External jobs already survive script reloads; restore only their metadata.
+			$timer->{tag} = $timer->{kind} eq 'at' ? $index : 'cronjob_' . $index;
+		}
+	}
+	$dbh->disconnect();
+}
+
+sub get_reminders_from_db {
+	my $dbh = KaaosRadioClass::connectSqlite($database_file);
+	my $rows = $dbh->selectall_arrayref('SELECT * FROM timers', { Slice => {} });
+	$dbh->disconnect();
+	return $rows;
+}
+
 
 # method to set a socket handle as nonblocking
 sub nonblock {
@@ -57,13 +170,19 @@ sub check_sock {
 		printa("Accepted client connection on socket.");
 		$client->recv($msg, 1024);
 		printa("Received message from client: $msg");
-		if ($msg =~ /(\w+), (.*?)$/) {
+		if ($msg =~ /^([^,]+),\s*(.*?)\s*$/) {
 			my $nick = $1;
 			my $timertag = $2;
-			my $servertag = $timers->{$nick}->{$timertag}->{server};
-			my $target = $timers->{$nick}->{$timertag}->{target};
+			unless (exists $timers->{$nick}->{$timertag}) {
+				prindw("Unknown reminder from socket: $nick, $timertag");
+				return;
+			}
+			my $timer = $timers->{$nick}->{$timertag};
+			my $servertag = $timer->{server};
+			my $target = $timer->{target};
 			printa("Got message from socket: servertag: $servertag, target: $target");
-			msg_to_channel($servertag, $target);
+			msg_to_channel($servertag, $target, $nick, $timer->{note});
+			remove_timer($nick, $timertag);
 		}
 	}
 }
@@ -101,46 +220,27 @@ sub parse_bad {
 sub event_pubmsg {
 	my ($server, $msg, $nick, $address, $target) = @_;
 	return if $nick eq $server->{nick};		# self test
-	return unless $msg =~ /^!muistut/;
+	return unless $msg =~ /^!muistut/ || $msg =~ /^\?muistut/;
 
 	my ($sec,$min,$hour,$mday,$mon,$year,$wday, $yday, $isdst) = localtime(time);
 	my ($unit, $value, $note);
 
-	if ($msg =~ /^!muistuta ([1-9])\s?h ?(.*)$/ || $msg =~ /^!muistuta ([1-9])\s?t ?(.*)$/) {
-		# 1-9 hours. Use irssi timer functions. Try to keep script loaded in irssi until the end.
+	if ($msg =~ /^!muistuta ([1-9])\s?(?:h|t|hours|hour|tuntia|tunti) ?(.*)$/) {
+		# 1-9 hours. Use persistent Irssi timers.
 		$unit = 'hours';
 		$value = $1;
 		$note = $2;
 
-		$timers->{$nick}->{$counter++} = {
-			'server' => $server->{tag},
-			'target' => $target,
-			'nick'   => $nick,
-			'tag'    => Irssi::timeout_add_once(($value*1000*60*60), \&timer_func, $server->{tag}.', '.$target.', '.$nick.', '.$counter.', '.$note),
-			'note'   => $note,
-			'value'  => $value,
-			'unit'   => $unit,
-			'added'  => time,
-		};
+		create_timer($server, $target, $nick, $value, $unit, $note);
 		$server->command("msg -channel $target ööh juu koitan muistaa muistuttaa.. (${value}h)");
-	} elsif ($msg =~ /^!muistuta (\d+)\s?sek ?(.*)$/ || $msg =~ /^!muistuta (\d+)\s?s ?(.*)$/) {
+	} elsif ($msg =~ /^!muistuta (\d+)\s?(?:sek|seconds|s) ?(.*)$/) {
 		# some seconds
 		$unit = 'seconds';
 		$value = $1;
 		$note = $2;
-
-		$timers->{$nick}->{$counter++} = {
-			'server' => $server->{tag},
-			'target' => $target,
-			'nick' => $nick,
-			'tag' => Irssi::timeout_add_once(($value*1000), \&timer_func, $server->{tag}.', '.$target.', '.$nick.', '.$counter.', '.$note),
-			'note' => $note,
-			'value' => $value,
-			'unit' => $unit,
-			'added' => time,
-		};
+		create_timer($server, $target, $nick, $value, $unit, $note);
 		$server->command("msg -channel $target juubajuu koitan muistaa muistuttaa.. (${value}s)");
-	} elsif ($msg =~ /^!muistuta (\d+)\s?h ?(.*)$/ || $msg =~ /^!muistuta (\d+)\s?t ?(.*)$/) {
+	} elsif ($msg =~ /^!muistuta (\d+)\s?(?:h|t|hours|tuntia) ?(.*)$/) {
 		# 10+ hours. create at-command job.
 		$unit = 'hours';
 		$value = $1;
@@ -149,7 +249,7 @@ sub event_pubmsg {
 		chomp(my $at_time = `date --date="$value $unit" +"%Y-%m-%d %H:%M"`);
 
 		$server->command("msg -channel $target jeh juu koitan muistaa muistuttaa.. (${value}h, $at_time)");
-	} elsif ($msg =~ /^!muistuta (\d+)\s?kk ?(.*)$/) {
+	} elsif ($msg =~ /^!muistuta (\d+)\s?(?:kk|months|mo) ?(.*)$/) {
 		# months
 		$unit = 'months';
 		$value = $1;
@@ -164,7 +264,7 @@ sub event_pubmsg {
 		$note = parse_bad($note);
 		create_cronjob($server, $target, $nick, "$cron_minute", $cron_hour, $cron_day, $cron_month, $note);
 		$server->command("msg -channel $target öh juu koitan muistaa muistuttaa.. Tallensinkohan.. (${value}kk, $target_time)");
-	} elsif ($msg =~ /^!muistuta (\d+)\s?pv ?(.*)$/ || $msg =~ /^!muistuta (\d+)\s?d ?(.*)$/) {
+	} elsif ($msg =~ /^!muistuta (\d+)\s?(?:pv|days|d|päivää|päivä|p) ?(.*)$/) {
 		# days
 		$unit = 'days';
 		$value = $1;
@@ -181,7 +281,7 @@ sub event_pubmsg {
 		create_cronjob($server, $target, $nick, $cron_minute, $cron_hour, $cron_day, $cron_month, $note);
 
 		$server->command("msg -channel $target ööh juu koitan muistaa muistuttaa.. Tallensinkohan... (${value}pv, $target_time)");
-	} elsif ($msg =~ /^!muistuta (\d+)\s?min ?(.*)$/ || $msg =~ /^!muistuta (\d+)\s?m ?(.*)$/) {
+	} elsif ($msg =~ /^!muistuta (\d+)\s?(?:min|minutes|mins|minute|m) ?(.*)$/ ) {
 		# minutes
 		prind("$msg from: $target, $nick");
 		$unit = 'minutes';
@@ -189,37 +289,41 @@ sub event_pubmsg {
 		$note = $2;
 		$note = parse_bad($note);
 		create_at_command($server, $target, $nick, $value, $unit, $note);
-		$timers->{$nick}->{$counter++} =  {
-			'tag' => Irssi::timeout_add_once(($value*1000*60), \&timer_func, $server->{tag}.', '.$target.', '.$nick.', '.$counter.', '.$note),
-			'note' => $note,
-			'value' => $value,
-			'unit' => $unit,
-			'added' => time,
-		};
+		create_timer($server, $target, $nick, $value, $unit, $note);
 		$server->command("msg -channel $target ööh juu koitan muistaa muistuttaa.. (${value}m)");
 	}
 	
-	elsif ($msg =~ /!muistutukset/) {
+	elsif ($msg =~ /^!muistutukset/) {
 		my $count = scalar(keys(%{$timers->{$nick}}));
-		print_muistutukset();
+		print_muistutukset_from_atq();
 		if ($count == 0) {
 			$server->command("msg -channel $target Sinulla ei ole muistutuksia.");
 			return;
 		}
 		foreach my $data (keys(%{$timers->{$nick}})) {
 			my $when_str = get_when_string($nick, $data);
-			$server->command("msg -channel $target Muistutus #$data: " . 
+			my $newdata = $data;
+			$newdata =~ s/^at_command_//;
+			$server->command("msg -channel $target Muistutus #$newdata: " . 
 				$timers->{$nick}->{$data}->{'value'} . ' ' . $timers->{$nick}->{$data}->{'unit'} . 
 				#", lisätty: " . strftime("%Y-%m-%d %H:%M:%S", localtime($timers->{$nick}->{$data}->{'added'})) . 
-				", milloin muistutus: $when_str, viesti: " . $timers->{$nick}->{$data}->{'note'});
-		#	$server->command("msg -channel $target Muistutus: $data => " . $timers{$nick}->{$data}->{'note'} . ", tag: " . $timers{$nick}->{$data}->{'tag'});
+				", hälytys: $when_str, viesti: " . $timers->{$nick}->{$data}->{'note'});
 		}
+	}
 
+	elsif ($msg =~ /^!(?:muistuta|muistutus) (?:poista|del|delete) (\d+|at_command_\d+)/) {
+		my $index = $1;
+		if (remove_timer($nick, $index)) {
+			$server->command("msg -channel $target Muistutus poistettu: $index");
+		} else {
+			$server->command("msg -channel $target Muistutusta ei löytynyt: $index");
+		}
 	}
 
 	else {
-		$server->command("msg -channel $target Käytä: !muistuta <aika> <viesti>, missä aika on esim. 10s, 5min, 2h, 3pv, 1kk. Esim: !muistuta 10min Käy hakemassa maito.");
-		#$server->command("msg -channel $target Katso myös: !muistutukset");
+		# print help
+		$server->command("msg -channel $target $help");
+
 	}
 	return;
 }
@@ -232,77 +336,91 @@ sub timer_func {
 		my $nick = $3;
 		my $counter = $4;
 		my $note = $5;
-		printa("Timer launched: Server tag: $servertag, Target: $target, nick: $nick, counter: $counter, note: $note");
+		printa("Timer completed: Server tag: $servertag, Target: $target, nick: $nick, counter: $counter, note: $note");
 		msg_to_channel($servertag, $target, $nick, $note);
 		remove_timer($nick, $counter);
 	}
 }
 
-# remove all timers from a nick
+# remove a timer from a nick
 sub remove_timer {
 	my ($nick, $index, @rest) = @_;
+	printa("Removing timer for nick: $nick, index: $index");
 	if (exists $timers->{$nick}->{$index}) {
-		Irssi::timeout_remove($timers->{$nick}->{$index}->{'tag'});
+		KaaosRadioClass::insertSQL($database_file, q{
+			DELETE FROM timers WHERE nick = ? AND timer_id = ?
+		}, $nick, $index);
+		if ($timers->{$nick}->{$index}->{kind} eq 'irssi') {
+			Irssi::timeout_remove($timers->{$nick}->{$index}->{'tag'});
+		}
 		delete $timers->{$nick}->{$index};
-		printa("Muistutus poistettu: $nick, $index");
+		printa("Muistutus poistettu: $nick, index: $index");
+		return 1;
 	} else {
-		printa("Ei muistutusta nimellä: $nick");
+		printa("Ei muistutusta nimellä: $nick, index: $index");
+		return 0;
 	}
 }
 
 sub create_at_command {
 	my ($server, $target, $nick, $value, $unit, $note, @rest) = @_;
 	my $time = $value . ' ' . $unit;
+	my $servertag = $server->{tag};
 	my $timertag = 'at_command_' . $counter++;
-	my $command = 'echo "echo \"' . $nick . ',' . $timertag . '\" | nc -U ' . $socket_file . ' | at now +'.$time . ' 2>/dev/null';
+	my $command = 'echo "echo \"' . $nick . ',' . $timertag . '\" | nc -U ' . $socket_file . ' | at now +'.$time . '" 2>/dev/null';
 	create_window($window_name);
 	chomp(my $retval = `$command`);
 
 	printa("At-command created: ".$command.", retval: ". $retval);
 	$timers->{$nick}->{$timertag} = {
-		'server' => $server->{tag},
+		'server' => $servertag,
 		'target' => $target,
 		'nick' => $nick,
 		'tag' => $timertag,
 		'note' => $note,
 		'value' => $value,
 		'unit' => $unit,
-		'added' => time
+		'added' => time,
+		'kind' => 'at',
 	};
+	save_timer($nick, $timertag);
 }
 
 sub create_cronjob {
 	my ($server, $target, $nick, $min, $hour, $dom, $mo, $note, @rest) = @_;
-	my $command = 'echo "'.$server->{tag}.', '.$target.', '.$nick.', '.$note.'" | nc -U '.$socket_file;
+	my $index = $counter++;
+	my $command = 'echo "'.$nick.', '.$index.'" | nc -U '.$socket_file;
 	#create_window($window_name);
 	printa("Command: " . $command);
 	my $commandline = '/home/laama/.irssi/scripts/irssi-scripts/add_cron.sh '.$min.' '.$hour.' '.$dom.' '.$mo.' * '. $command;
 	printa("Commandline: ".$commandline);
 	Irssi::command("exec -name create_cronjob -interactive $commandline");
 
-	$timers->{$nick}->{$counter++} =  {
+	$timers->{$nick}->{$index} =  {
 		'server' => $server->{tag},
 		'target' => $target,
 		'nick' => $nick,
-		'tag' => 'cronjob_' . $counter,
+		'tag' => 'cronjob_' . $index,
 		'note' => $note,
 		'value' => "$min $hour $dom $mo *",
 		'unit' => 'cronjob',
 		'added' => time,
+		'kind' => 'cron',
 	};
+	save_timer($nick, $index);
 }
 
 
 
-sub print_muistutukset {
+sub print_muistutukset_from_atq {
 	my ($data, @rest) = @_;
-	
-	#create_window($window_name);
-	printa(__LINE__ . " timers:");
-	printa(Dumper($timers));
 
 	chomp(my @rvalues = `atq 2>/dev/null`);
+	if (@rvalues) {
+		printa("AT queue has " . scalar(@rvalues) . " jobs:");
+	}
 	foreach my $value (@rvalues) {
+		printa("value: $value");
 		$value =~ s/\t/ /g;
 		$value =~ /^(\d+) (\w{3}) (\w{3}) (\d{1,2}) (\d{2}:\d{2}:\d{2}) (20\d{2}) (\w) (\w+)/;
 		my $pid = $1;
@@ -315,7 +433,7 @@ sub print_muistutukset {
 		my $owner = $8;
 		$value =~ s/^(\d+) //;
 		$value =~ s/ a \w*$//;
-		printa(__LINE__ . " pid: $pid, weekday: $weekday, owner: $owner, time_str: " . $value . ", strptime format: %a %b %d %H:%M:%S %Y");
+		printa(__LINE__ . " AT-command, pid: $pid, owner: $owner, time_str: " . $value . ", strptime format: %a %b %d %H:%M:%S %Y");
 		my $timepiece = Time::Piece->strptime($value, "%a %b %d %H:%M:%S %Y");
 		my $unixtime = $timepiece->epoch;
 		my $hourminutes = $timepiece->strftime("%H:%M");
@@ -336,8 +454,9 @@ sub print_muistutukset {
 	foreach my $user (keys(%{$timers})) {
 		foreach my $key (keys(%{$timers->{$user}})) {
 			my $when_str = get_when_string($user, $key);
+			$key =~ s/^at_command_//;
 
-			printa("$user muistutus #$key: " . $timers->{$user}->{$key}->{'note'} . 
+			printa(__LINE__ . " $user muistutus #$key: " . $timers->{$user}->{$key}->{'note'} .
 				", added: " . strftime("%Y-%m-%d %H:%M:%S", localtime($timers->{$user}->{$key}->{'added'})) . 
 				", when: " . $when_str .
 				", value: " . $timers->{$user}->{$key}->{'value'} . ' ' . $timers->{$user}->{$key}->{'unit'} .
@@ -346,6 +465,21 @@ sub print_muistutukset {
 
 	}
 }
+
+sub print_muistutukset_info() {
+	my ($data, @rest) = @_;
+
+	prind("Version: $VERSION");
+	prind("SQLite timer storage: $database_file (saved on creation, loaded on startup; expired timers discarded)");
+	prind("Socket file for communicating with Irssi from crontab and AT jobs: $socket_file");
+	# check if socket file exists and is readable
+	if (-e $socket_file && -r $socket_file) {
+		prind("Socket file exists and is readable.");
+	} else {
+		prind("Socket file does not exist or is not readable.");
+	}
+}
+
 
 sub get_when_string {
 	my ($user, $index, @rest) = @_;
@@ -379,7 +513,7 @@ sub prind {
 # print warning messages
 sub prindw {
 	my ($text, @rest) = @_;
-	printa("\0034" . $IRSSI{name} . ">\003 " . $text);
+	printa("\0034" . $IRSSI{name} . " warning>\003 " . $text);
 }
 
 # print to active window
@@ -391,23 +525,41 @@ sub printa {
 
 sub dp {
 	return unless $DEBUG == 1;
-	print("%R".$IRSSI{name}." debug >%n @_");
+	create_window($window_name);
+	Irssi::active_win()->print("%R".$IRSSI{name}." debug >%n @_");
 	return;
 }
 
 sub da {
 	return unless $DEBUG == 1;
-	print("%R".$IRSSI{name}." debug>%n ");
-	print(Dumper(@_));
+	create_window($window_name);
+	Irssi::active_win()->print("%R".$IRSSI{name}." debug>%n ");
+	Irssi::active_win()->print(Dumper(@_));
 	return;
 }
 
-
-
-
+load_reminders();
 my $timer_socket = Irssi::timeout_add(500, \&check_sock, []);
 
 Irssi::signal_add('message public', 'event_pubmsg');
-Irssi::command_bind('muistutukset', 'print_muistutukset', 'muistuta');
+Irssi::command_bind('muistutukset', 'print_muistutukset_from_atq', 'muistuta');
+Irssi::command_bind('muistutukset_info', 'print_muistutukset_info', 'muistuta');
 #Irssi::signal_add('message private', 'event_privmsg');
 prind("v$VERSION loaded.");
+
+__END__
+
+=head1 TIMER STORAGE
+
+Requires DBI and DBD::SQLite. Reminders are saved immediately to
+scripts/muistuta.sqlite under the Irssi configuration directory. SQLite
+errors are raised rather than acknowledging a reminder as successfully saved.
+Completed and deleted reminders are removed from the database.
+
+On script load, pending Irssi timers resume with their original deadlines.
+Expired timers are discarded. Runtime timeout handles are never persisted.
+Existing at/cron jobs are not recreated; only their reminder metadata is
+restored. These jobs still require the external scheduling tools and the
+script's Unix socket to deliver notifications.
+
+=cut

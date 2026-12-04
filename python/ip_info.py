@@ -117,7 +117,7 @@ def log_to_file(logtext):
 
 def check_age_of_proxy_lists():
 	"""
-	Checks the age of the first proxy list file and logs the age in days.
+	Returns the age of the last proxy list file and logs all the ages in days.
 	"""
 	for file, url in proxy_file_list.items():
 		if os.path.exists(file):
@@ -164,7 +164,7 @@ def check_if_ip_in_proxy_lists(ip):
 					if entry_ip == target_ip:
 						proxy_matches.append(shortfilename + ": " + line.strip())
 						if port:
-							nmap_result = _nmap_given_port(ip, port)
+							nmap_result = _nmap_given_port(target_ip, port)
 							if nmap_result:
 								proxy_matches.append(f"Nmap result: {nmap_result}")
 		except Exception as e:
@@ -227,6 +227,7 @@ def _nmap_given_port(ip, port):
 	"""
 	Use simple nmap command to scan ip and port, return the result line if success.
 	Use nmap_cache to avoid redundant scans, because the ip found in proxy lists may be scanned multiple times otherwise.
+	IP address should be normalized allready.
 	"""
 	if (nmap_cache[(ip, port)]):
 		log_to_file(f"Using cached nmap result for {ip}:{port}")
@@ -280,7 +281,7 @@ def _ping_ip(ip):
 	except Exception:
 		return None
 
-def ipinfo_io(ip):
+def _ipinfo_io(ip):
 	"""
 	Fetches IP information from ipinfo.io API.
 	"""
@@ -478,7 +479,7 @@ def format_ipinfo_output(ip):
 	Fetch IP info and return formatted output fragments.
 	"""
 	results = []
-	country, city, region, org, hostname = ipinfo_io(ip)
+	country, city, region, org, hostname = _ipinfo_io(ip)
 	if country:
 		results.append(f"Country: {country}")
 	if city:

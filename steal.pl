@@ -65,7 +65,7 @@ sub event_pubmsg {
         ($monetary_unit, $steal_target) = ($1, $2);
         sayit($server, $target, "Steal target set to $steal_target with unit $monetary_unit");
         return;
-    } elsif ($msg =~ /^!steal help\b/) {
+    } elsif ($msg =~ /^!steal help\b/ || $msg =~ /^\?steal$/) {
         sayit($server, $target, $helptext);
         return;
     } elsif ($msg !~ /^!steal\b/) {

@@ -83,7 +83,7 @@ sub sayit {
 
 sub find_mato {
 	my ($searchword, @rest) = @_;
-	prind("etsi request: {$searchword}.");
+	prind("etsi request: $searchword");
 	my $returnstring = '';
 	if ($searchword =~ s/kaikki: //gi || $searchword =~ s/all: //gi) {
 		dp(__LINE__.': find_mato 1');

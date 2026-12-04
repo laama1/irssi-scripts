@@ -37,7 +37,7 @@ my $last_time;
 
 my $users = {};
 #my $fmi_script = "/home/laama/code/python/fmi1.py";
-my $fmi_script = Irssi::get_irssi_dir() . '/scripts/irssi-scripts/fmi1.py';
+my $fmi_script = Irssi::get_irssi_dir() . '/scripts/irssi-scripts/python/fmi1.py';
 # create the socket
 unlink $socket_file;
 my $my_socket = IO::Socket::UNIX->new(Local  => $socket_file,
@@ -162,9 +162,10 @@ sub event_pubmsg {
 	my $sayline = '';
 
 	if ($msg =~ /^!meteo/) {
-		if (get_channel_title($server, $target) =~ /npv?\:/i) {
-			return;
-		}
+		#if (get_channel_title($server, $target) =~ /npv?\:/i) {
+			# kaaosradio anti now playing check
+		#	return;
+		#}
 		$sayline = $last_meteo;
 	} elsif ($msg =~ /^!f (.*)$/ || $msg =~ /^!fmi (.*)$/) {
 		my $searchword = $1;

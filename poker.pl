@@ -8,11 +8,11 @@ $VERSION = '0.02.07';
 my $DEBUG = 1;
 %IRSSI = (
 	authors			=> 'LAama1',
-	contact			=> 'laama@8u.fi',
+	contact			=> 'laama+irssi@8u.fi',
 	name			=> 'poker',
-	description		=> 'Poker simulator. Type !poker to join; new rounds wait 5 seconds for players before dealing 5 cards each. All played cards are removed from the deck until !shuffle.',
+	description		=> 'Poker simulator. Type !poker to join; new rounds wait 15 seconds for players before dealing 5 cards each. All played cards are removed from the deck until !shuffle.',
 	license			=> 'GNU GPL Version 2 or later',
-	url				=> 'http://www.enumerator.org/component/option,com_docman/task,view_category/Itemid,34/subcat,7/'	
+	url				=> 'https://8u.fi'	
 );
 
 my $used_cards = {};
@@ -26,6 +26,9 @@ my $stats_db_file = Irssi::get_irssi_dir() . '/scripts/poker_stats.sqlite';
 =pod
 
 Poker hand ranking (highest to lowest)
+
+0. Five of a kind
+    Includes Joker.
 
 1. Royal Flush
     A, K, Q, J, 10 of the same suit.
@@ -313,20 +316,20 @@ sub clear_table_state {
 }
 
 sub announce_new_round {
-    # announce new round and start 10 seconds waiting timer
+    # announce new round and start 15 seconds waiting timer
     my ($server, $target) = @_;
     return if !defined $server || !defined $target;
-    my $number_of_games_played = get_channel_rounds_played($target) + 1;
     return if defined $waiting_for_players_timers->{$target};
+    my $number_of_games_played = get_channel_rounds_played($target) + 1;
     $table_activity_seq->{$target} = ($table_activity_seq->{$target} || 0) + 1;
     my $seq = $table_activity_seq->{$target};
 
-    $server->command("msg $target A new round has started. Waiting for players!! Round #$number_of_games_played");
+    $server->command("msg $target A new round #$number_of_games_played has started. Waiting for more players before dealing first cards!! (20 seconds)");
     prind("$target, new Round #$number_of_games_played");
     $waiting_for_players_timers->{$target} = {
         players => {},
         seq => $seq,
-        timer => Irssi::timeout_add_once(10_000, 'wait_for_new_players_timer', join("\x1f", $target, $server->{tag} || '', $seq)),
+        timer => Irssi::timeout_add_once(20_000, 'wait_for_new_players_timer', join("\x1f", $target, $server->{tag} || '', $seq)),
     };
 }
 
@@ -732,7 +735,7 @@ sub compare_current_players_hands {
 sub prind {
 	my ($text, @rest) = @_;
     create_debug_window('poker.pl');
-	print("\0034" . $IRSSI{name} . ">\003 ". $text);
+	Irssi::active_win()->print("\0034" . $IRSSI{name} . ">\003 ". $text);
 }
 sub create_debug_window {
     my ($window_name) = @_;
@@ -741,7 +744,7 @@ sub create_debug_window {
         print("Create new window: $window_name");
         Irssi::command("window new hidden");
         Irssi::command("window name $window_name");
-        Irssi::active_win()->print("New window created: $window_name, num: " . Irssi::active_win()->{refnum});
+        Irssi::active_win()->print("New window created: $window_name, window refnum: " . Irssi::active_win()->{refnum});
     }
     Irssi::command("window goto $window_name");
 }

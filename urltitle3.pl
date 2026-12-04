@@ -719,7 +719,10 @@ sub sig_msg_pub {
 	$dontprint = 0;
 	# TODO if searching for old link..
 	if ($msg =~ /\!url (.*)$/i) {
-		return if KaaosRadioClass::floodCheck() > 0;
+		if (floodCheck() > 0) {
+			$server->command("msg $target <flood>");
+			return;
+		}
 		my $searchWord = $1;
 		my $sayline = findUrl($searchWord);
 	
@@ -758,7 +761,8 @@ sub sig_msg_pub {
 	$lastUrl->{chan} = $target;
 
 	# check if flooding too fast
-	if (KaaosRadioClass::floodCheck() > 0) {
+	if (floodCheck() > 0) {
+		msg_to_channel($server, $target, '<flood>');
 		clearUrlData();
 		return;
 	}
@@ -838,7 +842,7 @@ sub sig_msg_pub {
 	if ($dontprint == 0 && $isTitleInUrl == 0 && $title ne '') {
 		prind("Printing title to channel... howDrunk: $howDrunk, isDrunk: $isDrunk");
 		if ($isDrunk && $howDrunk < 1) {
-			msg_to_channel($server, $target, 'tl;dr');
+			msg_to_channel($server, $target, '<drunk>');
 			$howDrunk++;
 		} elsif ($isDrunk == 0 && $title ne '') {
 			msg_to_channel($server, $target, $title);

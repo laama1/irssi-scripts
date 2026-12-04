@@ -403,10 +403,12 @@ sub parse_xml {
 	return;
 }
 
-# does not do anything
+# does not do anything exceptr fetching the XML from the URL and print debug information
 sub get_xml {
-	DP(__LINE__.' Fetching XML from URL: '. $taivaanvahtiURL);
-	my $xmlfile = KaaosRadioClass::fetchUrl($taivaanvahtiURL, 0, {}, $cookie_file);
+	DP(__LINE__.': Fetching XML from URL: '. $taivaanvahtiURL);
+	#my $xmlfile = fetchUrl($taivaanvahtiURL, 0, {}, $cookie_file);
+	my $xmlfile = fetchUrl($taivaanvahtiURL);
+	DP(__LINE__." Fetched XML file: $xmlfile");
 	if (!defined $xmlfile || $xmlfile eq '-1' || $xmlfile eq '') {
 		prindw('Failed to fetch RSS feed, skipping parse.');
 		DP(__LINE__.' fetchUrl returned invalid content');
@@ -418,10 +420,20 @@ sub get_xml {
 	};
 	if ($@) {
 		prindw('XML parse failed, skipping this update cycle.');
-		DP(__LINE__.' XML parse error: ' . $@);
+		DP(__LINE__.' XML parse error: ' . join('', $@));
 		return;
 	}
 	return;
+}
+
+sub get_xml_2 {
+	eval {
+		my $xmlfile = KaaosRadioClass::getXML($taivaanvahtiURL);
+		print Dumper($xmlfile);
+	};
+	if ($@) {
+		prindw(' XML fetch error: ' . join('', $@));
+	}
 }
 
 # get all from RSS-feed
@@ -462,13 +474,14 @@ sub DA {
 Irssi::command_bind('taivaanvahti_update', \&timerfunc, 'taivaanvahti');
 Irssi::command_bind('taivaanvahti_search', \&search_db, 'taivaanvahti');
 Irssi::command_bind('taivaanvahti_stop', \&timerstop, 'taivaanvahti');
+Irssi::command_bind('taivaanvahti_get_xml', \&get_xml_2, 'taivaanvahti');
 
 Irssi::settings_add_str('taivaanvahti', 'taivaanvahti_enabled_channels', '');
 
 Irssi::signal_add('message public', 'sig_msg_pub');
 Irssi::signal_add('taivaanvahti_search_id', 'sig_taivaanvahti_search');
 
-$timeout_tag = Irssi::timeout_add(1_800_000, 'timerfunc', undef);		# 30 minutes
+#$timeout_tag = Irssi::timeout_add(1_800_000, 'timerfunc', undef);		# 30 minutes
 #Irssi::timeout_add(5000, 'timerfunc', undef);			# 5 aseconds
 
 prind("v. $VERSION Loaded!");

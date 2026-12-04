@@ -46,7 +46,7 @@ my $fetch_dalle_processes = {};
 my $latest_images = {};
 my $fetch_dalle_script = Irssi::get_irssi_dir() . '/scripts/irssi-scripts/fetch_dalle.sh';
 my $DEBUG = 1;
-my $DEBUG1 = 0;
+my $DEBUG1 = 1;
 my $runningnumber = 0;
 my $socket_path = '/tmp/franklin3.sock';
 my $socket_server = start_socket_server($socket_path);
@@ -61,14 +61,15 @@ my $botnick = 'KD_Bat';
 #my $model = 'text-davinci-003';
 #my $model = 'gpt-4o-mini';
 #my $model = 'gpt-5';
-my $model = 'gpt-5.5-2026-04-23';
+#my $model = 'gpt-5.5-2026-04-23';
+my $model = 'gpt-6-luna';
 
 # web search models:
 # gpt-5-search-api
 # gpt-4o-search-preview
 # gpt-4o-mini-search-preview
 # deprecated: gpt-4o-search-preview
-my $web_search_model = 'gpt-6.1-terra';
+my $web_search_model = 'gpt-6-luna';
 
 my $heat  = 0.4;
 my $hardlimit = 500;
@@ -81,7 +82,7 @@ my $visionmodel = 'gpt-image-2';
 my $fetch_dalle_wget = 'wget -q -O ' . $outputdir;
 my $execscript = 'exec -window -name franklin3_';
 
-my $timediff = 3600;    # 1h in seconds. length of lastlog history
+my $timediff = 3600;    # 3600 = 1h in seconds. length of lastlog history
 #my $json = JSON->new->utf8;
 my $json = JSON->new;
 $json->convert_blessed(1);
@@ -117,6 +118,7 @@ $headers->header("Content-Type"  => "application/json");
 $headers->header("Authorization" => "Bearer " . $apikey);
 
 my $ua = LWP::UserAgent->new;
+$ua->timeout(60);
 $ua->default_headers($headers);
 
 my @tts_voices = (
@@ -136,11 +138,10 @@ read_settings_from_db();
 
 # pubmsg, gpt-5
 sub make_json_obj {
-    my ($text, $nick, $channel, $server, @rest) = @_;
+    my ($text, $nick, $channel, $servertag, @rest) = @_;
 
-    my $prompt = get_prompt($channel, $server, 0);
+    my $prompt = get_prompt($channel, $servertag, 0);
     $timediff = 3600;    # 1h in seconds
-    debu(__LINE__, "Prompt: " . $prompt . ". Request text: " . $text);
 
     # add system prompt and some parameters first
     my $data = {
@@ -177,7 +178,7 @@ sub make_json_obj {
         role => 'user',
         content => $text
     };
-
+    debu(__LINE__, "Prompt: " . $prompt . ". Request text: " . $text);
     return encode_json($data);
 }
 
@@ -253,16 +254,21 @@ sub make_call_private {
 
 sub make_call_public {
     my ($text, $nick, $channel, $server, @rest1) = @_;
+    debu(__LINE__, "make_call_public called");
     my $timestamp = time;
     $nick = strip_nick($nick);
-    my $request = make_json_obj($text, $nick, $channel, $server);
-
+    my $servertag = $server->{tag};
+    my $request = make_json_obj($text, $nick, $channel, $servertag);
+    debu(__LINE__, "making the post call to API next, request: " . $request);
     my $res = $ua->post($uri, Content => $request);
 
     if ($res->is_success) {
         my $json_rep  = $res->content();
         my $headers = $res->headers();
         my $json_decd = decode_json($json_rep);
+        my $created_at = $json_decd->{created_at};
+        my $completed_at = $json_decd->{completed_at};
+        debu(__LINE__, "created_at: $created_at, completed_at: $completed_at, difference: " . ($completed_at - $created_at)) if $DEBUG1;
         debu(__LINE__, "got success response from API.") if $DEBUG1;
         debu(__LINE__, Dumper($json_decd)) if $DEBUG1;
 
@@ -272,12 +278,20 @@ sub make_call_public {
         my $infoline = " (tok: " . $total_tokens . ', ' . $processing_time . ' ms, ' . $model_used . ')';
 
         #my $answered = $json_decd->{choices}[0]->{message}->{content};
-        my $answered = ''; 
-        if (defined $json_decd->{output}[1]->{content}[0]->{text}) {
-            $answered = $json_decd->{output}[1]->{content}[0]->{text}; # gpt-5
-        } elsif (defined $json_decd->{output}[0]->{content}[0]->{text}) {
-            $answered = $json_decd->{output}[0]->{content}[0]->{text}; # gpt-5
+        my $answered = '';
+        if (defined $json_decd->{output}) {
+            foreach my $output (@{$json_decd->{output}}) {
+                if (defined $output->{content}[0]->{text}) {
+                    $answered .= $output->{content}[0]->{text};
+                    last;
+                }
+            }
         }
+        #if (defined $json_decd->{output}[1]->{content}[0]->{text}) {
+        #    $answered = $json_decd->{output}[1]->{content}[0]->{text}; # gpt-5
+        #} elsif (defined $json_decd->{output}[0]->{content}[0]->{text}) {
+        #    $answered = $json_decd->{output}[0]->{content}[0]->{text}; # gpt-5
+        #}
 
         $chathistory->{$channel}->{$timestamp}->{nick} = $nick;
         $chathistory->{$channel}->{$timestamp}->{answer} = $answered;
@@ -311,7 +325,7 @@ sub get_channel_title {
 
 sub check_flood {
     my ($nick, $channel, @rest) = @_;
-    return 1 if KaaosRadioClass::floodCheck(3);
+    return 1 if floodCheck(3);
     return 1 if KaaosRadioClass::Drunk($nick);
     return 0;
 }
@@ -326,12 +340,18 @@ sub frank {
     if ($msg =~ /^$mynick[\:,]? (.*)/ug ) {
         #my $textcall = $1;
         my $textcall = "$nick: $1";
-        return if check_flood($nick, $channel);
+        if(check_flood($nick, $channel)) {
+            $server->command("msg -channel $channel <flood>");
+            return;
+        }
 
-        for (0..2) {
+        for (0..1) {
             #if (my $answer = make_call($textcall, $nick)) {
             # @todo run in background process
-            if (my $answer = make_call_public($textcall, $nick, $channel, $server->{tag})) {
+            debu(__LINE__, "Attempting make_call_public with textcall: $textcall");
+
+            if (my $answer = make_call_public($textcall, $nick, $channel, $server)) {
+                debu(__LINE__, "Received answer: $answer");
                 $answer = format_markdown($answer);
                 $answer = format_formula($answer);
                 #$server->command("msg -channel $channel $nick: $answer");
@@ -409,7 +429,7 @@ sub make_vision_preview_json {
 }
 
 
-# text to speech
+# text to speech help
 sub tts {
     my ($server, $msg, $nick, $address, $channel ) = @_;
     my $mynick = quotemeta $server->{nick};
@@ -427,7 +447,14 @@ sub tts {
         return;
     }
 
+    check_tts($server, $channel, $nick, $msg);
+}
+
+# check tts command
+sub check_tts {
+    my ($server, $channel, $nick, $msg) = @_;
     if ($msg =~ /^!tts (\w+) (\w+) (.*)/u ) {
+        # todo: make better voice model deteciotn than this simple check
         my $voicemodel = $1;
         my $vibe = $2;
         my $query = $3;
@@ -912,7 +939,10 @@ sub event_pubmsg {
         my $newprompt = KaaosRadioClass::ktrim($1);
         
         if (length $newprompt > 1) {
-            return if check_flood($nick, $target);
+            if(check_flood($nick, $target)) {
+                $server->command("msg -channel $target <flood>");
+                return;
+            }
             set_prompt($target, $server->{tag}, $newprompt);
             $server->command("msg -channel $target *kling*");
         }
@@ -949,7 +979,10 @@ sub event_pubmsg {
         my $query = $1;
         $query = KaaosRadioClass::ktrim($query);
         if (length $query > 0) {
-            return if check_flood($nick, $target);
+            if(check_flood($nick, $target)) {
+                $server->command("msg -channel $target <flood>");
+                return;
+            }
             my $answer = make_web_request($query, $nick);
             if (defined $answer) {
                 $answer = format_markdown($answer);
@@ -962,7 +995,10 @@ sub event_pubmsg {
         }
     } elsif ($msg =~ /^!test (.*)/ || $msg =~ /^!search (.*)/) {
         my $query = $1;
-        return if check_flood($nick, $target);
+        if(check_flood($nick, $target)) {
+            $server->command("msg -channel $target <flood>");
+            return;
+        }
         $query = KaaosRadioClass::ktrim($query);
         my $answer = make_search_request($server, $query, $target);
         if (defined $answer) {
@@ -981,6 +1017,7 @@ sub make_search_request {
     #my $url = 'https://api.openai.com/v1/chat/completions';
     my $urii = URI->new($apiurl);
     my $newua = LWP::UserAgent->new;
+    $newua->timeout(60);
     $newua->default_headers($headers);
     my $prompt = get_prompt($target, $server->{tag}, 0);
     my $data = {
@@ -1142,7 +1179,7 @@ sub read_settings_from_db {
     #my $selectcmd = "SELECT value FROM settings WHERE key = ?";
     my $selectcmd = "SELECT * FROM settings WHERE key = ?";
     my @result = KaaosRadioClass::readLineFromDataBase($database, $selectcmd, 'franklin_settings');
-    $settings = decode_json(@result[1]);
+    $settings = decode_json($result[1]);
     debu(__LINE__, 'decoded settings: ' . Dumper($settings));
     #return @result ? decode_json($result[0]->[0]) : undef;
 }
@@ -1167,7 +1204,7 @@ sub add_prompt_to_db {
     my ($network, $channel, $prompt, @rest) = @_;
     my $insertcmd = "INSERT OR REPLACE INTO prompts (network, channel, prompt) VALUES (?, ?, ?)";
     my $result = KaaosRadioClass::insertSQL($database, $insertcmd, ($network, $channel, $prompt));
-    prindd("Prompt '$prompt' saved to database for ${channel}@${network}") if $result > 0;
+    prindd("Prompt '$prompt' saved to database for ${channel} @ ${network}") if scalar $result > 0;
     return $result;
 }
 

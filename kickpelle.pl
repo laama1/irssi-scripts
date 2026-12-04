@@ -42,6 +42,8 @@ my $helptext = 'Votea pelle ulos kanavalta kirjoittamalla kanavalla: "!kick pell
 Operaattorit voivat käyttää myös privassa: "!kick #kanava <nick>", jolloin henkilö lähtee ensimmäisestä osumasta!';
 my $helptext2 = 'Kickpelleskripti. Ohje: https://bot.8-b.fi/#kick';
 
+my $badwordhelptext = '!badwords, !kirosanat, !badword add <kirosana>, !badword del <kirosana>.' . $helptext2;
+
 my $joinmessage = 'Achtung. Olen kanavan sheriffi. Potkin väkeä jos he mainitsevat kiellettyjä sanoja. Listan kielletyistä sanoista saat privaasi komennolla: !badwords tai !kirosanat. Opit voivat kasvattaa listaa, kirjoita "!help badword" niin saat privaasi ohjeet.';
 
 sub print_help {
@@ -274,6 +276,20 @@ sub event_pubmsg {
 	#prind("event_pubmsg: server: $server->{tag}, chatnet: $server->{chatnet}, target: $target, is_enabled: $is_enabled");
 	return unless $is_enabled;
 
+	if ($msg =~ /^!badword del (.*)/gi) {
+		dp(__LINE__.": badword del: $msg");
+		if (ifop($server, $target, $nick) != 1) {
+			sayit($server, $target, "Vain operaattorit voivat muokata kirosanalistaa!");
+		}
+
+		if (DELBADWORD($1)) {
+			sayit($server, $target, "Poistettiin '$1' kirosanafiltteristä.");
+		} else {
+			sayit($server, $target, 'Ei löytynyt kirosanafiltteristä, tai sattui virhe.');
+		}
+		return;
+	}
+
 	if (badWordFilter($msg)) {
 		doKick($server, $target, $nick, 'Ei kiroilla!');
 		return;
@@ -282,11 +298,12 @@ sub event_pubmsg {
 	if ($msg =~ /^!help kick/i) {
 		print_help($server, $target);
 		return;
-	} elsif ($msg =~ /^!help badword/) {
-		msgit($server, $nick, $helptext2);
-		msgit($server, $nick, $helptext);
+	} elsif ($msg =~ /^!help badword/ || $msg =~ /^\?badword/) {
+		#msgit($server, $nick, $helptext2);
+		#msgit($server, $nick, $helptext);
+		sayit($server, $target, $badwordhelptext);
 		return;
-	} elsif ($msg =~ /^!(kirosanat)$/gi || $msg =~ /^!(badwords)$/gi) {
+	} elsif ($msg =~ /^!(kirosanat?)$/gi || $msg =~ /^!(badwords?)$/gi) {
 		my $string = ucfirst($1) . ': ';
 		foreach my $badword (@badwords) {
 			$string .= "$badword, ";
@@ -312,14 +329,6 @@ sub event_pubmsg {
 		my $reason = '';		# no reason, just for kicks
 		if (get_nickrec($server, $target, $kicknick)) {
 			kickPerson($server, $target, $kicknick, $reason, $nick);
-		}
-		return;
-	} elsif ($msg =~ /^!badword del (.*)/gi) {
-		dp(__LINE__.": badword del: $msg");
-		if (DELBADWORD($1)) {
-			sayit($server, $target, "Poistettiin '$1' kirosanafiltteristä.");
-		} else {
-			sayit($server, $target, 'Ei löytynyt kirosanafiltteristä, tai sattui virhe.');
 		}
 		return;
 	} elsif ($msg =~ /^!badword add (.*)$/gi || $msg =~ /^!badword (.*)$/gi) {

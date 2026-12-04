@@ -481,15 +481,12 @@ sub quickfetch {
 	my $starttime = time;
 	my $ua = LWP::UserAgent->new();
 	$ua->timeout(6);				# 6 seconds
-	#dp(__LINE__ . ' url: ' . $url . ' time: ' . (time - $starttime));
 	my $request = HTTP::Request->new('GET', $url, $headers);
-	#dp(__LINE__ . ' ua request next .. time: ' . (time - $starttime));
 	my $response = $ua->request($request);
-	#dp(__LINE__ . ' after ua request, time: ' . (time - $starttime));
 	if ($response->is_success) {
 		return $response->decoded_content();
 	} else {
-		dp("Failure ($url): " . $response->code() . ', ' . $response->message() . ', ' . $response->status_line);
+		croak ("Failure ($url): " . $response->code() . ', ' . $response->message() . ', ' . $response->status_line);
 		return -1;
 	}
 }
